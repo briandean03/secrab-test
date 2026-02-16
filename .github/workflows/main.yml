@@ -1,0 +1,89 @@
+name: Deploy React Frontend (SSH)
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-frontend-main
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      # ---- Detect build output folder (CRA=build, Vite=dist) ----
+      - name: Detect build directory
+        id: outdir
+        run: |
+          if [ -d "dist" ]; then echo "dir=dist" >> $GITHUB_OUTPUT; exit 0; fi
+          if [ -d "build" ]; then echo "dir=build" >> $GITHUB_OUTPUT; exit 0; fi
+          echo "No dist/ or build/ folder found. Check your build script." >&2
+          exit 1
+
+      - name: Archive build artifacts
+        run: |
+          tar -czf site.tgz -C "${{ steps.outdir.outputs.dir }}" .
+
+      # ---- Copy to server over SSH ----
+      - name: Upload site bundle to server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_PORT || 22 }}
+          source: "site.tgz"
+          target: "/tmp"
+
+      # ---- Deploy atomically: extract to new release dir then swap ----
+      - name: Deploy on server (atomic swap)
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_PORT || 22 }}
+          script: |
+            set -euo pipefail
+
+            APP_DIR="${{ secrets.DEPLOY_PATH }}"
+            RELEASES_DIR="$APP_DIR/releases"
+            CURRENT_DIR="$APP_DIR/current"
+            TS="$(date +%Y%m%d%H%M%S)"
+            NEW_RELEASE="$RELEASES_DIR/$TS"
+
+            sudo mkdir -p "$RELEASES_DIR"
+            sudo mkdir -p "$NEW_RELEASE"
+
+            sudo tar -xzf /tmp/site.tgz -C "$NEW_RELEASE"
+            sudo rm -f /tmp/site.tgz
+
+            # Swap current -> new release (atomic)
+            if [ -L "$CURRENT_DIR" ] || [ -e "$CURRENT_DIR" ]; then
+              sudo rm -f "$CURRENT_DIR"
+            fi
+            sudo ln -s "$NEW_RELEASE" "$CURRENT_DIR"
+
+            # Optional: keep last 5 releases
+            sudo bash -lc "ls -1dt '$RELEASES_DIR'/* | tail -n +6 | xargs -r rm -rf"
+
+            # If using Nginx, reload (safe)
+            sudo systemctl reload nginx || true

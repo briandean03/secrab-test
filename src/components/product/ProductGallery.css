@@ -1,0 +1,28 @@
+/* src/components/product/ProductGallery.css */
+.slide-left {
+  transform: translateX(0);
+  animation: slideLeft 0.5s forwards;
+}
+
+.slide-right {
+  transform: translateX(0);
+  animation: slideRight 0.5s forwards;
+}
+
+@keyframes slideLeft {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes slideRight {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
